@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>নিখোঁজ খোঁজ</title>
+<style>
+:root{--bg:#eef3f4;--card:#fff;--ink:#13262b;--line:#c9d6d9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1b1f;--card:#18282d;--ink:#e8f1f3;--line:#2e444b;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+button,input,a.btn{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;width:100%;display:block;margin:6px 0;text-align:center}
+.row{display:flex;gap:8px}
+[aria-pressed=true],.main{background:var(--ink);color:var(--bg);font-weight:700}
+article{background:var(--card);border-top:6px solid #b3261e;border-radius:8px;padding:12px;margin:12px 0}
+article.found{border-color:#11704f}
+img{width:100%;max-height:360px;object-fit:contain}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>নিখোঁজ খোঁজ</h1>
+<div class="row" id="nav"><button data-v="feed" aria-pressed="true">পোস্টগুলো</button><button data-v="form">নতুন পোস্ট</button></div>
+
+<section id="feed"><div class="row" id="filters"><button data-f="all" aria-pressed="true">সব</button><button data-f="lost">নিখোঁজ</button><button data-f="found">পাওয়া গেছে</button></div><div id="list">লোড হচ্ছে…</div></section>
+
+<form id="form" hidden>
+<div class="row" id="types"><button type="button" data-t="lost" aria-pressed="true">কাউকে খুঁজছি</button><button type="button" data-t="found">কাউকে পেয়েছি</button></div>
+<p id="warn" hidden>ফোন করা ব্যক্তি সত্যিই পরিবারের কিনা যাচাই করুন। সন্দেহ হলে থানায় যান।</p>
+<label>ছবি<input id="photo" type="file" accept="image/*" required></label>
+<label>নাম<input id="name" maxlength="80"></label>
+<label>বয়স (আনুমানিক)<input id="age" maxlength="20" required></label>
+<label>জায়গা (কোথায় হারিয়েছে / পেয়েছেন)<input id="place" maxlength="150" required></label>
+<label>তারিখ<input id="date" type="date" required></label>
+<label>ফোন নম্বর (সবাই দেখবে)<input id="phone" type="tel" pattern="01[0-9]{9}" placeholder="01XXXXXXXXX" required></label>
+<button class="main" id="send">পোস্ট করুন</button>
+</form>
+
+<section id="done" hidden><p id="doneText"></p><h2 id="code"></h2></section>
+
+<form id="login" hidden><h2>স্বেচ্ছাসেবী লগইন</h2><input id="email" type="email" placeholder="ইমেইল" required><input id="pass" type="password" placeholder="পাসওয়ার্ড" required><button class="main">ঢুকুন</button></form>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+import {getFirestore,collection,doc,getDocs,query,where,limit,writeBatch,updateDoc,setDoc,deleteDoc} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
+import {getAuth,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
+const app=initializeApp({apiKey:"AIzaSyA2IGZD64t8SqUB8czTH4QKXDEzSJR21ks",authDomain:"nikhoj-khoj.firebaseapp.com",projectId:"nikhoj-khoj",storageBucket:"nikhoj-khoj.firebasestorage.app",messagingSenderId:"479031005797",appId:"1:479031005797:web:130eb3a82db028bab42c8c"});
+const db=getFirestore(app),auth=getAuth(app),$=id=>document.getElementById(id);
+let posts=[],reported=new Set(),filter='all',type='lost',vol=false;
+const el=(tag,text,parent)=>{const e=document.createElement(tag);e.textContent=text||'';parent.append(e);return e};
+const btn=(text,parent,fn)=>{const b=el('button',text,parent);b.type='button';b.onclick=async()=>{b.disabled=true;try{await fn()}catch(x){alert('কাজটা হয়নি। কোড আর ইন্টারনেট দেখে আবার চেষ্টা করুন।')}b.disabled=false};return b};
+const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+const press=(box,b)=>{for(const x of box.children)x.setAttribute('aria-pressed',x===b)};
+const show=v=>{for(const s of ['feed','form','done','login'])$(s).hidden=s!==v};
+async function load(){
+try{
+const c=collection(db,'posts');
+const snap=await getDocs(vol?query(c,limit(200)):query(c,where('status','==','live'),limit(100)));
+posts=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>b.at-a.at);
+if(vol)reported=new Set((await getDocs(collection(db,'reports'))).docs.map(d=>d.id));
+render();
+}catch(x){$('list').textContent='পোস্ট আনা যায়নি। ইন্টারনেট দেখুন।'}
+}
+function render(){
+const list=$('list');list.textContent='';
+if(vol)btn('লগআউট',list,async()=>{await signOut(auth);vol=false;await load()});
+const items=posts.filter(p=>filter==='all'||p.type===filter);
+if(!items.length)el('p','এখনো কোনো পোস্ট নেই।',list);
+for(const p of items){
+const a=el('article','',list),ref=doc(db,'posts',p.id);a.className=p.type;
+const img=el('img','',a);img.src=p.img;img.alt=p.name||'ছবি';
+el('h2',(p.type==='lost'?'নিখোঁজ: ':'পাওয়া গেছে: ')+(p.name||'নাম অজানা'),a);
+el('p',`বয়স: ${p.age} | জায়গা: ${p.place} | তারিখ: ${p.date}`,a);
+el('p',p.verified?'✔ স্বেচ্ছাসেবী যাচাই করেছেন':'যাচাই হয়নি',a);
+if(p.closed)el('p','✅ সমাধান হয়েছে',a);
+else{const tel=el('a','ফোন করুন: '+p.phone,a);tel.className='btn';tel.href='tel:'+p.phone}
+if(vol){
+el('p',(p.status==='live'?'দেখানো হচ্ছে':'লুকানো / অনুমোদনের অপেক্ষায়')+(reported.has(p.id)?' | ⚠ রিপোর্ট হয়েছে':''),a);
+const set=d=>async()=>{await updateDoc(ref,d);await load()};
+btn('অনুমোদন (যাচাই হয়েছে)',a,set({status:'live',verified:true}));
+btn('লুকান',a,set({status:'hidden'}));
+btn('সমাধান হয়েছে',a,set({closed:true}));
+btn('মুছে ফেলুন',a,async()=>{if(!confirm('মুছে ফেলবেন?'))return;await deleteDoc(ref);await deleteDoc(doc(db,'secrets',p.id));await deleteDoc(doc(db,'reports',p.id));await load()});
+continue}
+if(!p.closed){
+const code=el('input','',a);code.placeholder='গোপন কোড';code.inputMode='numeric';
+btn(p.type==='lost'?'পাওয়া গেছে':'পরিবারের কাছে পৌঁছেছে',a,async()=>{await updateDoc(ref,{closed:true,proof:await hash(code.value.trim())});await load()});
+}
+btn('ভুয়া মনে হলে রিপোর্ট করুন',a,async()=>{try{await setDoc(doc(db,'reports',p.id),{at:Date.now()})}catch(x){if(x.code!=='permission-denied')throw x}alert('রিপোর্ট পাওয়া গেছে।')});
+}}
+const shrink=file=>new Promise((ok,no)=>{const i=new Image(),u=URL.createObjectURL(file);i.onerror=no;i.onload=()=>{const k=Math.min(1,700/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);ok(c.toDataURL('image/jpeg',.65))};i.src=u});
+$('form').onsubmit=async e=>{e.preventDefault();$('send').disabled=true;
+try{
+const code=String(10000000+crypto.getRandomValues(new Uint32Array(1))[0]%90000000);
+const ref=doc(collection(db,'posts')),batch=writeBatch(db);
+batch.set(ref,{type,status:type==='lost'?'live':'pending',verified:false,closed:false,at:Date.now(),img:await shrink($('photo').files[0]),name:$('name').value,age:$('age').value,place:$('place').value,date:$('date').value,phone:$('phone').value});
+batch.set(doc(db,'secrets',ref.id),{hash:await hash(code)});
+await batch.commit();
+$('doneText').textContent=(type==='lost'?'পোস্ট হয়েছে।':'পোস্ট জমা হয়েছে, অনুমোদনের পর দেখা যাবে।')+' এই গোপন কোড লিখে রাখুন বা স্ক্রিনশট নিন:';
+$('code').textContent=code;e.target.reset();show('done');load();
+}catch(x){alert('পোস্ট হয়নি। আবার চেষ্টা করুন।')}
+$('send').disabled=false};
+$('nav').onclick=e=>{const v=e.target.dataset.v;if(v){press($('nav'),e.target);show(v)}};
+$('types').onclick=e=>{const t=e.target.dataset.t;if(t){type=t;press($('types'),e.target);$('warn').hidden=t!=='found'}};
+$('filters').onclick=e=>{const f=e.target.dataset.f;if(f){filter=f;press($('filters'),e.target);render()}};
+$('login').onsubmit=async e=>{e.preventDefault();
+try{await signInWithEmailAndPassword(auth,$('email').value,$('pass').value);
+await getDocs(collection(db,'reports'));vol=true;show('feed');await load()}
+catch(x){alert('লগইন হয়নি, বা আপনি স্বেচ্ছাসেবী তালিকায় নেই।')}};
+if(location.hash==='#vol')show('login');
+load();
+</script>
+</body>
+</html>
